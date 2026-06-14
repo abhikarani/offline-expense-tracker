@@ -8,6 +8,8 @@ import '../models/transaction.dart';
 import 'history_screen.dart';
 import 'insights_screen.dart';
 import 'settings_screen.dart';
+import 'contact_management_screen.dart';
+import 'to_get_back_screen.dart';
 
 /// Home/Dashboard screen showing net amount, balances, and today's delta
 class HomeScreen extends StatefulWidget {
@@ -91,6 +93,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 pinned: true,
                 actions: [
                   IconButton(
+                    icon: const Icon(Icons.people),
+                    tooltip: 'Manage Contacts',
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const ContactManagementScreen(),
+                        ),
+                      );
+                    },
+                  ),
+                  IconButton(
                     icon: const Icon(Icons.settings),
                     tooltip: 'Notification Settings',
                     onPressed: () {
@@ -166,6 +180,12 @@ class _HomeScreenState extends State<HomeScreen> {
                             value: provider.totalToGetBack,
                             icon: Icons.payments,
                             color: Colors.orange,
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => const ToGetBackScreen(),
+                              ),
+                            ).then((_) => provider.loadDashboardData()),
                           ),
                         ),
                       ],
@@ -330,38 +350,43 @@ class _HomeScreenState extends State<HomeScreen> {
     required double value,
     required IconData icon,
     required Color color,
+    VoidCallback? onTap,
   }) {
     return Card(
       elevation: 2,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, color: color, size: 20),
-                const SizedBox(width: 8),
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: Colors.grey[600],
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.all(16.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(icon, color: color, size: 20),
+                  const SizedBox(width: 8),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: Colors.grey[600],
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              NumberFormat.currency(symbol: '₹').format(value.abs()),
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: color,
+                ],
               ),
-            ),
-          ],
+              const SizedBox(height: 8),
+              Text(
+                NumberFormat.currency(symbol: '₹').format(value.abs()),
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                  color: color,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

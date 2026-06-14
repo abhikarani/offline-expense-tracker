@@ -69,7 +69,7 @@ class AppProvider extends ChangeNotifier {
   }
 
   /// Add a new transaction
-  Future<void> addTransaction({
+  Future<Transaction> addTransaction({
     required DateTime date,
     required TransactionType type,
     required double amount,
@@ -79,7 +79,7 @@ class AppProvider extends ChangeNotifier {
     double moneyback = 0.0,
     String remarks = '',
   }) async {
-    await _db.addTransaction(
+    final transaction = await _db.addTransaction(
       date: date,
       type: type,
       amount: amount,
@@ -92,11 +92,45 @@ class AppProvider extends ChangeNotifier {
 
     // Reload all data
     await initialize();
+
+    return transaction;
   }
 
   /// Check if accounts are initialized
   Future<bool> areAccountsInitialized() async {
     return await _db.areAccountsInitialized();
+  }
+
+  /// Process raw text from a notification to suggest or add a transaction
+  Future<void> processNotification(String title, String body) async {
+    // Basic Regex to find amounts (e.g., Rs. 500 or INR 1,000.00)
+    final amountRegex = RegExp(r'(?:Rs\.?|INR)\s*([\d,]+\.?\d{0,2})', caseSensitive: false);
+    final match = amountRegex.firstMatch(body);
+
+    if (match != null) {
+      final amountStr = match.group(1)?.replaceAll(',', '') ?? '0';
+      final amount = double.tryParse(amountStr) ?? 0.0;
+
+      // Determine type based on keywords
+      TransactionType type = TransactionType.debit;
+      if (body.toLowerCase().contains('credited') || body.toLowerCase().contains('received')) {
+        type = TransactionType.credit;
+      }
+
+      // Note: In a real implementation, you'd show a confirmation dialog or 
+      // a notification to the user before adding this to the DB.
+      if (amount > 0) {
+        // Defaulting to 'Bank' and 'Auto-Detected' for now
+        await addTransaction(
+          date: DateTime.now(),
+          type: type,
+          amount: amount,
+          account: 'Bank',
+          tag: 'Auto-Detected',
+          remarks: 'Parsed from: $title',
+        );
+      }
+    }
   }
 
   /// Get account by name

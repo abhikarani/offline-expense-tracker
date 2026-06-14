@@ -29,6 +29,12 @@ dependencies:
   # UI
   cupertino_icons: ^1.0.6
 
+  # Bluetooth
+  flutter_blue_plus: ^1.32.0
+
+  # Runtime permissions (Bluetooth, Location)
+  permission_handler: ^11.3.1
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

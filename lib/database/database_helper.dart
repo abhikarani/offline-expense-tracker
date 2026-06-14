@@ -2,6 +2,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import '../models/account.dart';
 import '../models/transaction.dart' as models;
+import '../models/contact.dart';
 
 
 /// Database helper for managing SQLite database
@@ -23,7 +24,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 2,
+      version: 3,
       onCreate: _createDB,
       onUpgrade: _onUpgrade,
     );
@@ -69,6 +70,28 @@ class DatabaseHelper {
     await db.execute('CREATE INDEX idx_transactions_account ON transactions(account)');
     await db.execute('CREATE INDEX idx_transactions_tag ON transactions(tag)');
 
+    // Contacts table for split payments
+    await db.execute('''
+      CREATE TABLE contacts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        bluetoothMac TEXT,
+        createdAt TEXT NOT NULL
+      )
+    ''');
+
+    // Split payments table
+    await db.execute('''
+      CREATE TABLE split_payments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        transactionId INTEGER NOT NULL,
+        contactId INTEGER NOT NULL,
+        amount REAL NOT NULL,
+        FOREIGN KEY (transactionId) REFERENCES transactions(id) ON DELETE CASCADE,
+        FOREIGN KEY (contactId) REFERENCES contacts(id) ON DELETE CASCADE
+      )
+    ''');
+
     // Initialize default tags
     await _initializeDefaultTags(db);
   }
@@ -90,6 +113,30 @@ class DatabaseHelper {
 
       // Initialize default tags
       await _initializeDefaultTags(db);
+    }
+
+    if (oldVersion < 3) {
+      // Create contacts table
+      await db.execute('''
+        CREATE TABLE contacts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          bluetoothMac TEXT,
+          createdAt TEXT NOT NULL
+        )
+      ''');
+
+      // Create split_payments table
+      await db.execute('''
+        CREATE TABLE split_payments (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          transactionId INTEGER NOT NULL,
+          contactId INTEGER NOT NULL,
+          amount REAL NOT NULL,
+          FOREIGN KEY (transactionId) REFERENCES transactions(id) ON DELETE CASCADE,
+          FOREIGN KEY (contactId) REFERENCES contacts(id) ON DELETE CASCADE
+        )
+      ''');
     }
   }
 
@@ -569,6 +616,189 @@ class DatabaseHelper {
   Future close() async {
     final db = await database;
     await db.close();
+  }
+
+  // ==================== CONTACT OPERATIONS ====================
+
+  /// Add a new contact
+  Future<Contact> addContact({
+    required String name,
+    String? bluetoothMac,
+  }) async {
+    final db = await database;
+    final contact = Contact(
+      name: name,
+      bluetoothMac: bluetoothMac,
+    );
+    final id = await db.insert('contacts', contact.toMap());
+    return contact.copyWith(id: id);
+  }
+
+  /// Get all contacts
+  Future<List<Contact>> getAllContacts() async {
+    final db = await database;
+    final result = await db.query('contacts', orderBy: 'name ASC');
+    return result.map((map) => Contact.fromMap(map)).toList();
+  }
+
+  /// Get contact by ID
+  Future<Contact?> getContact(int id) async {
+    final db = await database;
+    final result = await db.query(
+      'contacts',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    if (result.isEmpty) return null;
+    return Contact.fromMap(result.first);
+  }
+
+  /// Get contact by Bluetooth MAC address
+  Future<Contact?> getContactByBluetoothMac(String mac) async {
+    final db = await database;
+    final result = await db.query(
+      'contacts',
+      where: 'bluetoothMac = ?',
+      whereArgs: [mac],
+    );
+    if (result.isEmpty) return null;
+    return Contact.fromMap(result.first);
+  }
+
+  /// Update contact
+  Future<void> updateContact(Contact contact) async {
+    final db = await database;
+    await db.update(
+      'contacts',
+      contact.toMap(),
+      where: 'id = ?',
+      whereArgs: [contact.id],
+    );
+  }
+
+  /// Delete contact
+  Future<void> deleteContact(int id) async {
+    final db = await database;
+    await db.delete(
+      'contacts',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  // ==================== SPLIT PAYMENT OPERATIONS ====================
+
+  /// Add split payment for a transaction
+  Future<void> addSplitPayment({
+    required int transactionId,
+    required int contactId,
+    required double amount,
+  }) async {
+    final db = await database;
+    await db.insert('split_payments', {
+      'transactionId': transactionId,
+      'contactId': contactId,
+      'amount': amount,
+    });
+  }
+
+  /// Get split payments for a transaction
+  Future<List<Map<String, dynamic>>> getSplitPaymentsForTransaction(
+    int transactionId,
+  ) async {
+    final db = await database;
+    final result = await db.rawQuery('''
+      SELECT sp.id, sp.amount, sp.contactId, c.name, c.bluetoothMac
+      FROM split_payments sp
+      JOIN contacts c ON sp.contactId = c.id
+      WHERE sp.transactionId = ?
+    ''', [transactionId]);
+    return result;
+  }
+
+  /// Get all Contact objects that have split payments for a given transaction
+  Future<List<Contact>> getSplitContactsForTransaction(int transactionId) async {
+    final rows = await getSplitPaymentsForTransaction(transactionId);
+    final contacts = <Contact>[];
+    for (final row in rows) {
+      final contact = await getContact(row['contactId'] as int);
+      if (contact != null && !contacts.any((c) => c.id == contact.id)) {
+        contacts.add(contact);
+      }
+    }
+    return contacts;
+  }
+
+  /// Update only the moneyback field of a transaction (used after auto-split)
+  Future<void> updateTransactionMoneyback(int transactionId, double moneyback) async {
+    final db = await database;
+    await db.update(
+      'transactions',
+      {'moneyback': moneyback},
+      where: 'id = ?',
+      whereArgs: [transactionId],
+    );
+  }
+
+  /// Delete all split payments for a transaction
+  Future<void> deleteSplitPaymentsForTransaction(int transactionId) async {
+    final db = await database;
+    await db.delete(
+      'split_payments',
+      where: 'transactionId = ?',
+      whereArgs: [transactionId],
+    );
+  }
+
+  /// Total owed per contact — used by the "To Get Back" screen
+  Future<List<Map<String, dynamic>>> getToGetBackByContact() async {
+    final db = await database;
+    return await db.rawQuery('''
+      SELECT c.id, c.name, SUM(sp.amount) as totalOwed
+      FROM split_payments sp
+      JOIN contacts c ON sp.contactId = c.id
+      GROUP BY c.id, c.name
+      ORDER BY totalOwed DESC
+    ''');
+  }
+
+  /// Individual split transactions for a contact (for detail view)
+  Future<List<Map<String, dynamic>>> getSplitTransactionsForContact(
+    int contactId,
+  ) async {
+    final db = await database;
+    return await db.rawQuery('''
+      SELECT t.id, t.date, t.amount, t.tag, sp.amount as splitAmount
+      FROM split_payments sp
+      JOIN transactions t ON sp.transactionId = t.id
+      WHERE sp.contactId = ?
+      ORDER BY t.date DESC
+    ''', [contactId]);
+  }
+
+  /// Remove all splits for a contact and recalculate moneyback on each
+  /// affected transaction.
+  Future<void> settleContactSplits(int contactId) async {
+    final db = await database;
+    final rows = await db.rawQuery(
+      'SELECT DISTINCT transactionId FROM split_payments WHERE contactId = ?',
+      [contactId],
+    );
+    final txIds = rows.map((r) => r['transactionId'] as int).toList();
+    await db.delete('split_payments', where: 'contactId = ?', whereArgs: [contactId]);
+    for (final txId in txIds) {
+      final result = await db.rawQuery(
+        'SELECT COALESCE(SUM(amount), 0.0) as total FROM split_payments WHERE transactionId = ?',
+        [txId],
+      );
+      final newMoneyback = (result.first['total'] as num?)?.toDouble() ?? 0.0;
+      await db.update(
+        'transactions',
+        {'moneyback': newMoneyback},
+        where: 'id = ?',
+        whereArgs: [txId],
+      );
+    }
   }
   Future<void> updateTransaction({
     required models.Transaction oldTx,
