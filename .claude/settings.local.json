@@ -4,7 +4,10 @@
       "Bash(findstr:*)",
       "Bash(more:*)",
       "Bash(flutter pub get:*)",
-      "Bash(flutter analyze:*)"
+      "Bash(flutter analyze:*)",
+      "Bash(flutter create *)",
+      "Bash(flutter build *)",
+      "Bash(flutter doctor *)"
     ]
   }
 }

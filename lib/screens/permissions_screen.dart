@@ -12,9 +12,7 @@ class PermissionsScreen extends StatefulWidget {
 
 class _PermissionsScreenState extends State<PermissionsScreen>
     with WidgetsBindingObserver {
-  bool _notificationGranted = false;
-  bool _btScanGranted = false;
-  bool _btConnectGranted = false;
+  bool _btGranted = false;
   bool _locationGranted = false;
   bool _checking = true;
 
@@ -31,31 +29,27 @@ class _PermissionsScreenState extends State<PermissionsScreen>
     super.dispose();
   }
 
-  // Re-check when the user returns from the system settings page
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _checkAll();
+    if (state == AppLifecycleState.resumed) {
+      _checkAll();
+    }
   }
 
   Future<void> _checkAll() async {
     setState(() => _checking = true);
-    final notif = await PermissionService.isNotificationListenerEnabled();
-    final btScan = await PermissionService.bluetoothScanStatus;
-    final btConnect = await PermissionService.bluetoothConnectStatus;
+    final bt = await PermissionService.bluetoothStatus;
     final loc = await PermissionService.locationStatus;
     setState(() {
-      _notificationGranted = notif;
-      _btScanGranted = btScan.isGranted;
-      _btConnectGranted = btConnect.isGranted;
+      _btGranted = bt.isGranted;
       _locationGranted = loc.isGranted;
       _checking = false;
     });
   }
 
-  bool get _allGranted =>
-      _notificationGranted && _btScanGranted && _btConnectGranted && _locationGranted;
+  bool get _allGranted => _btGranted && _locationGranted;
 
-  Future<void> _requestRuntimePermissions() async {
+  Future<void> _requestPermissions() async {
     await PermissionService.requestAll();
     await _checkAll();
   }
@@ -78,7 +72,7 @@ class _PermissionsScreenState extends State<PermissionsScreen>
               ),
               const SizedBox(height: 8),
               Text(
-                'This app needs the following permissions to detect nearby contacts and parse bank notifications automatically.',
+                'This app needs the following permissions to detect nearby contacts and auto-split payments.',
                 style: TextStyle(fontSize: 14, color: Colors.grey[600]),
               ),
               const SizedBox(height: 32),
@@ -89,34 +83,27 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                   child: ListView(
                     children: [
                       _PermissionTile(
-                        icon: Icons.notifications_active,
-                        title: 'Notification Access',
-                        description:
-                            'Reads bank SMS/notification text to detect transactions automatically.',
-                        granted: _notificationGranted,
-                        isSpecial: true,
-                        onGrant: () async {
-                          await PermissionService.openNotificationListenerSettings();
-                          // Status refreshes on app resume via didChangeAppLifecycleState
-                        },
-                      ),
-                      const SizedBox(height: 12),
-                      _PermissionTile(
                         icon: Icons.bluetooth_searching,
-                        title: 'Nearby Devices (Bluetooth)',
+                        title: 'Bluetooth',
                         description:
-                            'Scans for nearby Bluetooth devices to identify who you were with when a payment happened.',
-                        granted: _btScanGranted && _btConnectGranted,
-                        onGrant: _requestRuntimePermissions,
+                            'Scans for nearby Bluetooth devices to identify who you were with when a payment happened, enabling automatic split payment detection.',
+                        granted: _btGranted,
+                        onGrant: _requestPermissions,
                       ),
                       const SizedBox(height: 12),
                       _PermissionTile(
                         icon: Icons.location_on,
-                        title: 'Location',
+                        title: 'Location (When in Use)',
                         description:
-                            'Required by Android for Bluetooth scanning (no GPS data is collected or stored).',
+                            'Required by iOS for Bluetooth scanning on older devices. No GPS data is collected or stored.',
                         granted: _locationGranted,
-                        onGrant: _requestRuntimePermissions,
+                        onGrant: _requestPermissions,
+                      ),
+                      const SizedBox(height: 20),
+                      const _InfoCard(
+                        text:
+                            'On iOS, bank transaction auto-detection works by parsing SMS or notification text you paste into the app. '
+                            'Use the "Parse SMS" button on the home screen after copying a bank message.',
                       ),
                     ],
                   ),
@@ -125,9 +112,7 @@ class _PermissionsScreenState extends State<PermissionsScreen>
               SizedBox(
                 width: double.infinity,
                 child: FilledButton(
-                  onPressed: _allGranted
-                      ? () => Navigator.of(context).pop()
-                      : null,
+                  onPressed: _allGranted ? () => Navigator.of(context).pop() : null,
                   child: const Text('Continue'),
                 ),
               ),
@@ -158,7 +143,6 @@ class _PermissionTile extends StatelessWidget {
   final String title;
   final String description;
   final bool granted;
-  final bool isSpecial;
   final VoidCallback onGrant;
 
   const _PermissionTile({
@@ -167,7 +151,6 @@ class _PermissionTile extends StatelessWidget {
     required this.description,
     required this.granted,
     required this.onGrant,
-    this.isSpecial = false,
   });
 
   @override
@@ -190,8 +173,7 @@ class _PermissionTile extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: (granted ? Colors.green : Colors.blue)
-                  .withValues(alpha: 0.1),
+              color: (granted ? Colors.green : Colors.blue).withValues(alpha: 0.1),
               shape: BoxShape.circle,
             ),
             child: Icon(
@@ -220,11 +202,13 @@ class _PermissionTile extends StatelessWidget {
                         onPressed: onGrant,
                         style: TextButton.styleFrom(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 4),
+                            horizontal: 12,
+                            vertical: 4,
+                          ),
                           minimumSize: Size.zero,
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
-                        child: Text(isSpecial ? 'Open Settings' : 'Grant'),
+                        child: const Text('Grant'),
                       ),
                   ],
                 ),
@@ -234,6 +218,33 @@ class _PermissionTile extends StatelessWidget {
                 ),
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoCard extends StatelessWidget {
+  final String text;
+  const _InfoCard({required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.blue.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.blue.withValues(alpha: 0.2)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.info_outline, color: Colors.blue, size: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(text, style: const TextStyle(fontSize: 13)),
           ),
         ],
       ),

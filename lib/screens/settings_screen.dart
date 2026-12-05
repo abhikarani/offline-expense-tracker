@@ -80,7 +80,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Notification Settings'),
+        title: const Text('Parse Settings'),
         actions: [
           TextButton(
             onPressed: _isLoading ? null : _savePreferences,
@@ -97,7 +97,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               padding: const EdgeInsets.all(16),
               children: [
                 const Text(
-                  'Configure default values for transactions auto-recorded from notifications.',
+                  'Configure default values for transactions parsed from bank SMS text.',
                   style: TextStyle(fontSize: 14, color: Colors.grey),
                 ),
                 const SizedBox(height: 24),
@@ -306,8 +306,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               ),
                               SizedBox(height: 4),
                               Text(
-                                '• When auto-detection is ON, the app will try to identify account and tag from notification text\n'
-                                '• When auto-detection is OFF, all notifications will use your selected default values\n'
+                                '• Tap the SMS button on the home screen and paste a bank message\n'
+                                '• When auto-detection is ON, account and tag are inferred from the text keywords\n'
+                                '• When auto-detection is OFF, all parsed transactions use your selected defaults\n'
                                 '• You can always edit transactions manually after they are recorded',
                                 style: TextStyle(fontSize: 13),
                               ),

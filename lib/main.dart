@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'providers/app_provider.dart';
@@ -15,10 +14,6 @@ import 'screens/add_transaction_screen.dart';
 import 'screens/permissions_screen.dart';
 import 'services/permission_service.dart';
 
-/// MethodChannel for Android notification listener
-const MethodChannel _notificationChannel =
-    MethodChannel('expense_tracker/notifications');
-
 void main() {
   runApp(const ExpenseTrackerApp());
 }
@@ -33,15 +28,9 @@ class ExpenseTrackerApp extends StatelessWidget {
         ChangeNotifierProvider(
           create: (context) {
             final provider = AppProvider();
-            
-            /// Set up listener immediately, but the logic inside will handle 
-            /// the provider's current state.
-            setupNotificationListener(provider);
-
             provider.initialize().then((_) {
-              debugPrint("AppProvider initialized and listener active.");
+              debugPrint("AppProvider initialized.");
             });
-
             return provider;
           },
         ),
@@ -94,7 +83,7 @@ class ExpenseTrackerApp extends StatelessWidget {
   }
 }
 
-/// Initial screen that checks if accounts are initialized
+/// Initial screen that checks permissions and routes to setup or home.
 class InitialScreen extends StatefulWidget {
   const InitialScreen({super.key});
 
@@ -110,11 +99,7 @@ class _InitialScreenState extends State<InitialScreen> {
   }
 
   Future<void> _checkInitialization() async {
-    // Check if any required permission is missing and show the permissions
-    // screen before routing to home/setup. The user can skip if they choose.
-    final notifGranted = await PermissionService.isNotificationListenerEnabled();
-    final runtimeGranted = await PermissionService.areRuntimePermissionsGranted();
-    final allGranted = notifGranted && runtimeGranted;
+    final allGranted = await PermissionService.arePermissionsGranted();
 
     if (!mounted) return;
 
@@ -146,88 +131,60 @@ class _InitialScreenState extends State<InitialScreen> {
   }
 }
 
-/// ------------------------------------------------------------
-/// Notification Listener Setup
-/// ------------------------------------------------------------
-void setupNotificationListener(AppProvider provider) {
-  _notificationChannel.setMethodCallHandler((call) async {
-    try {
-      if (call.method != 'onNotification') return;
-      if (call.arguments == null || call.arguments is! String) {
-        debugPrint("Notification received but arguments are invalid.");
-        return;
-      }
+// ---------------------------------------------------------------------------
+// SMS / Notification text parsing — used by the Parse SMS UI in home_screen
+// ---------------------------------------------------------------------------
 
-      final text = call.arguments as String;
-      debugPrint("Received notification: $text");
-      await _parseAndInsert(text, provider);
-    } catch (e) {
-      debugPrint("Error in Notification Handler: $e");
-    }
-  });
-}
-
-/// ------------------------------------------------------------
-/// Notification Parsing Logic
-/// ------------------------------------------------------------
-Future<void> _parseAndInsert(String text, AppProvider provider) async {
+/// Parses bank SMS / notification text and inserts a transaction if valid.
+/// Returns true if a transaction was created, false otherwise.
+Future<bool> parseAndInsertFromText(String text, AppProvider provider) async {
   final lower = text.toLowerCase();
 
-  /// Ignore OTPs, promos, and other non-transaction messages
-  if (_shouldIgnoreNotification(lower)) {
-    debugPrint("Notification ignored: Pattern match for OTP/Promo.");
-    return;
+  if (shouldIgnoreNotification(lower)) {
+    debugPrint("Text ignored: matches OTP/promo pattern.");
+    return false;
   }
 
-  /// Extract amount using multiple patterns
-  final amount = _extractAmount(text);
+  final amount = extractAmount(text);
   if (amount == null || amount <= 0) {
-    debugPrint("Notification ignored: Could not extract valid amount.");
-    return;
+    debugPrint("Text ignored: could not extract valid amount.");
+    return false;
   }
 
-  /// Detect debit / credit
-  final isDebit = _isDebitTransaction(lower);
-  final isCredit = _isCreditTransaction(lower);
+  final isDebit = isDebitTransaction(lower);
+  final isCredit = isCreditTransaction(lower);
 
   if (!isDebit && !isCredit) {
-    debugPrint("Notification ignored: Neither Debit nor Credit detected.");
-    return;
+    debugPrint("Text ignored: neither debit nor credit detected.");
+    return false;
   }
 
-  /// Load user preferences
-  // Note: Added safe defaults in case NotificationPreferences is not yet initialized or returns null
   final prefs = await NotificationPreferences.load();
-  final useAutoAccount = prefs.useAccountAutoDetection;
-  final useAutoTag = prefs.useTagAutoDetection;
-
-  final account = useAutoAccount ? _detectAccount(lower) : (prefs.defaultAccount ?? 'Bank');
-  final tag = useAutoTag ? _detectTag(lower) : (prefs.defaultTag ?? 'Self');
+  final account = prefs.useAccountAutoDetection
+      ? detectAccount(lower)
+      : (prefs.defaultAccount ?? 'Bank');
+  final tag = prefs.useTagAutoDetection
+      ? detectTag(lower)
+      : (prefs.defaultTag ?? 'Self');
   final isEssential = prefs.defaultIsEssential;
 
-  debugPrint("Parsed Transaction: $amount via $account ($tag)");
+  debugPrint("Parsed: $amount via $account ($tag)");
 
-  // For debit transactions, scan for nearby contacts BEFORE creating the record
-  // so the transaction is saved with the correct moneyback value from the start.
   List<Contact> nearbyContacts = [];
   if (isDebit) {
     nearbyContacts = await _scanNearbyContacts();
     if (nearbyContacts.isNotEmpty) {
       debugPrint(
-        "Auto-split: found ${nearbyContacts.length} contact(s) nearby: "
+        "Auto-split: found ${nearbyContacts.length} nearby contact(s): "
         "${nearbyContacts.map((c) => c.name).join(', ')}",
       );
-    } else {
-      debugPrint("Auto-split: no nearby contacts found, transaction saved without split.");
     }
   }
 
-  final splitAmount = nearbyContacts.isEmpty
-      ? 0.0
-      : amount / (nearbyContacts.length + 1);
+  final splitAmount =
+      nearbyContacts.isEmpty ? 0.0 : amount / (nearbyContacts.length + 1);
   final moneyback = splitAmount * nearbyContacts.length;
 
-  /// Create transaction — already has the correct moneyback baked in.
   final transaction = await provider.addTransaction(
     date: DateTime.now(),
     type: isDebit ? TransactionType.debit : TransactionType.credit,
@@ -239,7 +196,6 @@ Future<void> _parseAndInsert(String text, AppProvider provider) async {
     remarks: text,
   );
 
-  /// Persist split payment rows for each nearby contact.
   if (nearbyContacts.isNotEmpty) {
     final db = DatabaseHelper.instance;
     for (final contact in nearbyContacts) {
@@ -250,14 +206,14 @@ Future<void> _parseAndInsert(String text, AppProvider provider) async {
       );
     }
   }
+
+  return true;
 }
 
 // ---------------------------------------------------------------------------
 // Bluetooth helpers
 // ---------------------------------------------------------------------------
 
-/// Scans for BLE devices and matches them against saved contacts.
-/// Returns matched Contact objects. Returns [] if BT is unavailable or fails.
 Future<List<Contact>> _scanNearbyContacts() async {
   try {
     final bluetooth = AppBluetoothService.instance;
@@ -274,9 +230,12 @@ Future<List<Contact>> _scanNearbyContacts() async {
   }
 }
 
-/// Check if notification should be ignored
-bool _shouldIgnoreNotification(String lower) {
-  final ignorePatterns = [
+// ---------------------------------------------------------------------------
+// Parsing helpers — all public so home_screen can reference them for preview
+// ---------------------------------------------------------------------------
+
+bool shouldIgnoreNotification(String lower) {
+  const ignorePatterns = [
     'otp',
     'one time password',
     'verification code',
@@ -291,30 +250,20 @@ bool _shouldIgnoreNotification(String lower) {
     'mini statement',
     'statement generated',
   ];
-
-  for (final pattern in ignorePatterns) {
-    if (lower.contains(pattern)) return true;
-  }
-
-  return false;
+  return ignorePatterns.any((p) => lower.contains(p));
 }
 
-/// Extract amount from notification using multiple patterns
-double? _extractAmount(String text) {
+double? extractAmount(String text) {
   final lower = text.toLowerCase();
-
-  /// Multiple regex patterns for different bank formats
   final patterns = [
-    // Pattern 1: Rs. 1000 or Rs.1000 or Rs 1000
     RegExp(r'rs\.?\s?([\d,]+\.?\d*)', caseSensitive: false),
-    // Pattern 2: ₹ 1000 or ₹1000
     RegExp(r'₹\s?([\d,]+\.?\d*)'),
-    // Pattern 3: INR 1000 or INR1000
     RegExp(r'inr\s?([\d,]+\.?\d*)', caseSensitive: false),
-    // Pattern 4: Amount: 1000 or Amount 1000
     RegExp(r'(?:amount|amt):?\s?([\d,]+\.?\d*)', caseSensitive: false),
-    // Pattern 5: Debited/Credited for 1000
-    RegExp(r'(?:debited|credited)\s+(?:for|by|of|with)\s+(?:rs\.?|₹|inr)?\s?([\d,]+\.?\d*)', caseSensitive: false),
+    RegExp(
+      r'(?:debited|credited)\s+(?:for|by|of|with)\s+(?:rs\.?|₹|inr)?\s?([\d,]+\.?\d*)',
+      caseSensitive: false,
+    ),
   ];
 
   for (final pattern in patterns) {
@@ -322,18 +271,14 @@ double? _extractAmount(String text) {
     if (match != null) {
       final amountStr = match.group(1)?.replaceAll(',', '');
       final amount = double.tryParse(amountStr ?? '');
-      if (amount != null && amount > 0) {
-        return amount;
-      }
+      if (amount != null && amount > 0) return amount;
     }
   }
-
   return null;
 }
 
-/// Detect if transaction is a debit
-bool _isDebitTransaction(String lower) {
-  final debitKeywords = [
+bool isDebitTransaction(String lower) {
+  const debitKeywords = [
     'debited',
     'debit',
     'paid',
@@ -344,17 +289,11 @@ bool _isDebitTransaction(String lower) {
     'transferred to',
     'payment',
   ];
-
-  for (final keyword in debitKeywords) {
-    if (lower.contains(keyword)) return true;
-  }
-
-  return false;
+  return debitKeywords.any((k) => lower.contains(k));
 }
 
-/// Detect if transaction is a credit
-bool _isCreditTransaction(String lower) {
-  final creditKeywords = [
+bool isCreditTransaction(String lower) {
+  const creditKeywords = [
     'credited',
     'credit',
     'received',
@@ -363,17 +302,10 @@ bool _isCreditTransaction(String lower) {
     'cashback',
     'received from',
   ];
-
-  for (final keyword in creditKeywords) {
-    if (lower.contains(keyword)) return true;
-  }
-
-  return false;
+  return creditKeywords.any((k) => lower.contains(k));
 }
 
-/// Detect account from notification
-String _detectAccount(String lower) {
-  // Check for UPI or wallet keywords
+String detectAccount(String lower) {
   if (lower.contains('upi') ||
       lower.contains('paytm') ||
       lower.contains('phonepe') ||
@@ -384,7 +316,6 @@ String _detectAccount(String lower) {
     return 'Wallet';
   }
 
-  // Check for bank keywords
   if (lower.contains('a/c') ||
       lower.contains('account') ||
       lower.contains('card') ||
@@ -392,28 +323,31 @@ String _detectAccount(String lower) {
     return 'Bank';
   }
 
-  // Check for ATM withdrawal
   if (lower.contains('atm') || lower.contains('cash withdrawal')) {
-    return 'Cash'; // Withdrawn to cash
+    return 'Cash';
   }
 
-  // Default to Bank
   return 'Bank';
 }
 
-/// Detect tag from notification based on merchant/service
-String _detectTag(String lower) {
-  // Check for specific merchants/services
-  if (lower.contains('swiggy')) return 'Swiggy';
-  if (lower.contains('zomato')) return 'Swiggy'; // Use Swiggy tag for food delivery
-  if (lower.contains('uber')) return 'Uber';
-  if (lower.contains('ola')) return 'Uber'; // Use Uber tag for ride services
-  if (lower.contains('blinkit') || lower.contains('grofers')) return 'Blinkit';
-  if (lower.contains('bigbasket') || lower.contains('instamart')) return 'Blinkit';
-  if (lower.contains('playo')) return 'Playo';
-  if (lower.contains('dunzo')) return 'Blinkit';
+String detectTag(String lower) {
+  if (lower.contains('swiggy') || lower.contains('zomato')) {
+    return 'Swiggy';
+  }
+  if (lower.contains('uber') || lower.contains('ola')) {
+    return 'Uber';
+  }
+  if (lower.contains('blinkit') ||
+      lower.contains('grofers') ||
+      lower.contains('bigbasket') ||
+      lower.contains('instamart') ||
+      lower.contains('dunzo')) {
+    return 'Blinkit';
+  }
+  if (lower.contains('playo')) {
+    return 'Playo';
+  }
 
-  // Check for food-related keywords
   if (lower.contains('restaurant') ||
       lower.contains('cafe') ||
       lower.contains('food') ||
@@ -422,20 +356,17 @@ String _detectTag(String lower) {
     return 'Food Vendor';
   }
 
-  // Check for money received from others
   if (lower.contains('received from') ||
       lower.contains('credited by') ||
       lower.contains('sent by')) {
     return 'Split Received';
   }
 
-  // Check if it's a self transfer
   if (lower.contains('self') ||
       lower.contains('own account') ||
       lower.contains('your account')) {
     return 'Self';
   }
 
-  // Default to Self
   return 'Self';
 }

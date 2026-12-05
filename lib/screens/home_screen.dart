@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard;
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
+
+import '../main.dart' show parseAndInsertFromText;
 import '../providers/app_provider.dart';
 import '../providers/theme_provider.dart';
 import '../models/account.dart';
@@ -25,7 +28,6 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    // Load initial data
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<AppProvider>().initialize();
     });
@@ -65,16 +67,114 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       floatingActionButton: _currentIndex == 0
-          ? FloatingActionButton.extended(
-              onPressed: () {
-                Navigator.of(context).pushNamed('/add-transaction');
-              },
-              icon: const Icon(Icons.add),
-              label: const Text('Add'),
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                FloatingActionButton(
+                  heroTag: 'parse_sms',
+                  mini: true,
+                  tooltip: 'Parse bank SMS',
+                  onPressed: _showParseSmsDialog,
+                  child: const Icon(Icons.sms),
+                ),
+                const SizedBox(height: 12),
+                FloatingActionButton.extended(
+                  heroTag: 'add_transaction',
+                  onPressed: () {
+                    Navigator.of(context).pushNamed('/add-transaction');
+                  },
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add'),
+                ),
+              ],
             )
           : null,
     );
   }
+
+  // ---------------------------------------------------------------------------
+  // Parse SMS dialog — iOS equivalent of Android notification auto-capture
+  // ---------------------------------------------------------------------------
+
+  Future<void> _showParseSmsDialog() async {
+    // Pre-fill with whatever is on the clipboard
+    final clipboardData = await Clipboard.getData(Clipboard.kTextPlain);
+    final clipboardText = clipboardData?.text ?? '';
+
+    if (!mounted) return;
+
+    final provider = context.read<AppProvider>();
+    final controller = TextEditingController(text: clipboardText);
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          title: const Text('Parse Bank SMS'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Paste or type the bank SMS / notification text below. '
+                'The app will auto-detect the amount, account, and tag.',
+                style: TextStyle(fontSize: 13, color: Colors.grey[600]),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                  hintText: 'e.g. Your a/c XX1234 is debited by Rs. 500 on 14-Jun-26…',
+                  border: OutlineInputBorder(),
+                ),
+                autofocus: clipboardText.isEmpty,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final text = controller.text.trim();
+                Navigator.of(ctx).pop();
+                if (text.isEmpty) return;
+                await _parseAndShow(text, provider);
+              },
+              child: const Text('Parse & Add'),
+            ),
+          ],
+        );
+      },
+    );
+
+    controller.dispose();
+  }
+
+  Future<void> _parseAndShow(String text, AppProvider provider) async {
+    final created = await parseAndInsertFromText(text, provider);
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          created
+              ? 'Transaction added from SMS.'
+              : 'Could not parse a transaction from that text.',
+        ),
+        backgroundColor: created ? Colors.green : Colors.orange,
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Dashboard
+  // ---------------------------------------------------------------------------
 
   Widget _buildDashboard() {
     return Consumer<AppProvider>(
@@ -106,7 +206,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   IconButton(
                     icon: const Icon(Icons.settings),
-                    tooltip: 'Notification Settings',
+                    tooltip: 'Settings',
                     onPressed: () {
                       Navigator.push(
                         context,
@@ -141,7 +241,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         end: Alignment.bottomRight,
                         colors: [
                           Theme.of(context).primaryColor,
-                          Theme.of(context).primaryColor.withOpacity(0.7),
+                          Theme.of(context).primaryColor.withValues(alpha: 0.7),
                         ],
                       ),
                     ),
@@ -152,15 +252,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.all(16.0),
                 sliver: SliverList(
                   delegate: SliverChildListDelegate([
-                    // Net Amount Card
                     _buildNetAmountCard(provider.netAmount),
                     const SizedBox(height: 16),
 
-                    // Account Balances
                     _buildAccountBalances(provider.accounts),
                     const SizedBox(height: 16),
 
-                    // Today's Delta and ToGetBack
                     Row(
                       children: [
                         Expanded(
@@ -192,7 +289,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 24),
 
-                    // Recent Transactions Header
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -206,7 +302,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         TextButton(
                           onPressed: () {
                             setState(() {
-                              _currentIndex = 1; // Switch to History tab
+                              _currentIndex = 1;
                             });
                           },
                           child: const Text('View All'),
@@ -215,10 +311,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 8),
 
-                    // Recent Transactions List
-                    ...provider.transactions.take(5).map((transaction) {
-                      return _buildTransactionTile(transaction);
-                    }).toList(),
+                    ...provider.transactions.take(5).map(
+                          (transaction) => _buildTransactionTile(transaction),
+                        ),
 
                     if (provider.transactions.isEmpty)
                       Center(
@@ -275,10 +370,7 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             const Text(
               'Net Amount',
-              style: TextStyle(
-                color: Colors.white70,
-                fontSize: 16,
-              ),
+              style: TextStyle(color: Colors.white70, fontSize: 16),
             ),
             const SizedBox(height: 8),
             Text(
@@ -306,10 +398,7 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             const Text(
               'Accounts',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 16),
             ...accounts.map((account) {
@@ -338,7 +427,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
                 ),
               );
-            }).toList(),
+            }),
           ],
         ),
       ),
@@ -369,10 +458,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   const SizedBox(width: 8),
                   Text(
                     title,
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: Colors.grey[600],
-                    ),
+                    style: TextStyle(fontSize: 14, color: Colors.grey[600]),
                   ),
                 ],
               ),
@@ -392,7 +478,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildTransactionTile(transaction) {
+  Widget _buildTransactionTile(Transaction transaction) {
     final isDebit = transaction.type == TransactionType.debit;
     final color = isDebit ? Colors.red : Colors.green;
 
@@ -400,7 +486,7 @@ class _HomeScreenState extends State<HomeScreen> {
       margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
         leading: CircleAvatar(
-          backgroundColor: color.withOpacity(0.1),
+          backgroundColor: color.withValues(alpha: 0.1),
           child: Icon(
             isDebit ? Icons.arrow_downward : Icons.arrow_upward,
             color: color,
@@ -429,21 +515,16 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             Text(
               'Δ ${NumberFormat.currency(symbol: '₹').format(transaction.delta)}',
-              style: TextStyle(
-                fontSize: 11,
-                color: Colors.grey[600],
-              ),
+              style: TextStyle(fontSize: 11, color: Colors.grey[600]),
             ),
           ],
         ),
-        onTap: () {
-          _showTransactionDetails(transaction);
-        },
+        onTap: () => _showTransactionDetails(transaction),
       ),
     );
   }
 
-  void _showTransactionDetails(transaction) {
+  void _showTransactionDetails(Transaction transaction) {
     showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -461,10 +542,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 children: [
                   const Text(
                     'Transaction Details',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                   ),
                   IconButton(
                     icon: const Icon(Icons.close),
@@ -474,15 +552,30 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const Divider(),
               const SizedBox(height: 16),
-              _buildDetailRow('Date', DateFormat('MMM dd, yyyy').format(transaction.date)),
+              _buildDetailRow(
+                'Date',
+                DateFormat('MMM dd, yyyy').format(transaction.date),
+              ),
               _buildDetailRow('Type', transaction.type.displayName),
-              _buildDetailRow('Amount', NumberFormat.currency(symbol: '₹').format(transaction.amount)),
+              _buildDetailRow(
+                'Amount',
+                NumberFormat.currency(symbol: '₹').format(transaction.amount),
+              ),
               _buildDetailRow('Account', transaction.account),
               _buildDetailRow('Tag', transaction.tag),
-              _buildDetailRow('Delta', NumberFormat.currency(symbol: '₹').format(transaction.delta)),
-              _buildDetailRow('Net', NumberFormat.currency(symbol: '₹').format(transaction.net)),
+              _buildDetailRow(
+                'Delta',
+                NumberFormat.currency(symbol: '₹').format(transaction.delta),
+              ),
+              _buildDetailRow(
+                'Net',
+                NumberFormat.currency(symbol: '₹').format(transaction.net),
+              ),
               if (transaction.moneyback > 0)
-                _buildDetailRow('Moneyback', NumberFormat.currency(symbol: '₹').format(transaction.moneyback)),
+                _buildDetailRow(
+                  'Moneyback',
+                  NumberFormat.currency(symbol: '₹').format(transaction.moneyback),
+                ),
               if (transaction.remarks.isNotEmpty)
                 _buildDetailRow('Remarks', transaction.remarks),
             ],
@@ -500,17 +593,11 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           Text(
             label,
-            style: TextStyle(
-              fontSize: 14,
-              color: Colors.grey[600],
-            ),
+            style: TextStyle(fontSize: 14, color: Colors.grey[600]),
           ),
           Text(
             value,
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w500,
-            ),
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
           ),
         ],
       ),
